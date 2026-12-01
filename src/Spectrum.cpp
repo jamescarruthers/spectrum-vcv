@@ -3,9 +3,9 @@
 
 #include <atomic>
 
-// Encoders are knobs with a large snapped range. The module reads the change
-// in value each sample and turns it into encoder steps, so the knob behaves
-// as an endless detented encoder.
+// Encoders are knobs with a large snapped range, so the knob can turn without
+// end. The knob's value only sets its angle on screen: turns reach the module
+// through `turns`, so typing a value, loading a patch or undo never act as turns.
 static const float ENC_RANGE = 100000.f;
 static const int ENC_DETENTS = 24;
 static const float ENC_PIXELS_PER_DETENT = 8.f;
@@ -48,8 +48,8 @@ struct Spectrum : Module {
 	dsp::SchmittTrigger clockTrigger;
 	dsp::SchmittTrigger resetTrigger;
 
-	int lastEnc[3] = {};
-	bool syncEncoders = true;
+	// encoder events from the UI thread
+	std::atomic<int> turns[3];
 	std::atomic<int> pushes[3];
 
 	// written by the audio thread, read by the display widget
@@ -72,6 +72,7 @@ struct Spectrum : Module {
 			pq->randomizeEnabled = false;
 			pq->resetEnabled = false;
 			pq->description = descriptions[i];
+			turns[i] = 0;
 			pushes[i] = 0;
 		}
 
@@ -91,7 +92,6 @@ struct Spectrum : Module {
 
 	void onReset() override {
 		core.init();
-		syncEncoders = true;
 	}
 
 	void onRandomize() override {
@@ -102,18 +102,13 @@ struct Spectrum : Module {
 	void process(const ProcessArgs& args) override {
 		// encoders
 		for (int i = 0; i < 3; i++) {
-			int v = (int)std::round(params[i].getValue());
-			if (syncEncoders)
-				lastEnc[i] = v;
-			int d = v - lastEnc[i];
-			lastEnc[i] = v;
-			if (d != 0 && std::abs(d) <= 64)
+			int d = turns[i].exchange(0);
+			if (d != 0)
 				core.turn(i, d);
 			int p = pushes[i].exchange(0);
 			while (p-- > 0)
 				core.push(i);
 		}
-		syncEncoders = false;
 
 		spectrum::Inputs in;
 		in.clockConnected = inputs[CLOCK_INPUT].isConnected();
@@ -180,12 +175,10 @@ struct Spectrum : Module {
 	}
 
 	void dataFromJson(json_t* rootJ) override {
-		core.init();
-
 		json_t* stagesJ = json_object_get(rootJ, "stages");
 		if (stagesJ) {
 			for (int i = 0; i < spectrum::NUM_STAGES && i < (int)json_array_size(stagesJ); i++) {
-				spectrum::Stage& s = core.stage[i];
+				spectrum::Stage s;
 				json_t* sJ = json_array_get(stagesJ, i);
 #define LOAD(field, lo, hi) \
 				if (json_t* j = json_object_get(sJ, #field)) \
@@ -205,7 +198,10 @@ struct Spectrum : Module {
 				LOAD(slide, 0, 8);
 				LOAD(aux, 0, 3);
 #undef LOAD
+				s.stepdiv = std::min(s.stepdiv, s.steps + 1);
+				s.gatePos = std::min(s.gatePos, std::max(8 - s.gateLen, 0));
 				s.gateLenLast = s.gateLen;
+				core.stage[i] = s;
 			}
 		}
 
@@ -221,6 +217,7 @@ struct Spectrum : Module {
 		getInt("bpm", 1, 799, core.set.realbpm);
 		getInt("scale", 0, spectrum::Core::NUM_SCALES - 1, core.set.scale);
 		getInt("key", 0, 11, core.set.key);
+		int playMode = core.set.masterPlayMode;
 		getInt("playMode", 0, 5, core.set.masterPlayMode);
 		getBool("play", core.set.play);
 		getInt("editMode", 0, spectrum::NUM_MODES - 1, core.edit.mode);
@@ -229,8 +226,11 @@ struct Spectrum : Module {
 		if (core.edit.mode == spectrum::MODE_UNUSED)
 			core.edit.mode = 0;
 
-		core.setPlayMode();
-		syncEncoders = true;
+		if (core.edit.view && core.edit.mode == spectrum::MODE_PLAY)
+			core.edit.view = false;
+		// keep the play direction unless the play mode itself changed
+		if (core.set.masterPlayMode != playMode)
+			core.setPlayMode();
 	}
 };
 
@@ -248,12 +248,7 @@ struct SpectrumEncoder : RoundBlackKnob {
 		snap = true;
 	}
 
-	void nudge(int delta) {
-		ParamQuantity* pq = getParamQuantity();
-		if (!pq)
-			return;
-		pq->setValue(clamp(pq->getValue() + delta, -ENC_RANGE, ENC_RANGE));
-	}
+	void nudge(int delta);
 
 	void onDragStart(const DragStartEvent& e) override {
 		if (e.button != GLFW_MOUSE_BUTTON_LEFT)
@@ -296,6 +291,10 @@ struct SpectrumEncoder : RoundBlackKnob {
 	}
 
 	void onHoverScroll(const HoverScrollEvent& e) override {
+		// like Rack's knobs, only take the wheel when knob scrolling is on;
+		// otherwise let it scroll the rack
+		if (!settings::knobScroll)
+			return;
 		float y = e.scrollDelta.y;
 		if (y != 0.f) {
 			nudge(y > 0.f ? 1 : -1);
@@ -387,6 +386,49 @@ struct MatrixDisplay : widget::Widget {
 
 
 struct SpectrumWidget : ModuleWidget {
+	// Undo: an edit with ALT or VALUE is recorded as one history step once the
+	// encoder has been still for a moment.
+	json_t* editOldJ = nullptr;
+	double lastEditTime = 0.0;
+
+	void noteEdit(int encoder) {
+		if (!module || encoder == Spectrum::MODE_PARAM)
+			return;
+		if (!editOldJ)
+			editOldJ = module->toJson();
+		lastEditTime = system::getTime();
+	}
+
+	void step() override {
+		ModuleWidget::step();
+		Spectrum* m = dynamic_cast<Spectrum*>(module);
+		if (!editOldJ || !m)
+			return;
+		if (m->turns[Spectrum::ALT_PARAM] != 0 || m->turns[Spectrum::VALUE_PARAM] != 0)
+			return;
+		if (system::getTime() - lastEditTime < 0.4)
+			return;
+		json_t* newJ = m->toJson();
+		if (json_equal(json_object_get(editOldJ, "data"), json_object_get(newJ, "data"))) {
+			json_decref(editOldJ);
+			json_decref(newJ);
+		}
+		else {
+			history::ModuleChange* h = new history::ModuleChange;
+			h->name = "edit Spectrum";
+			h->moduleId = m->id;
+			h->oldModuleJ = editOldJ;
+			h->newModuleJ = newJ;
+			APP->history->push(h);
+		}
+		editOldJ = nullptr;
+	}
+
+	~SpectrumWidget() {
+		if (editOldJ)
+			json_decref(editOldJ);
+	}
+
 	SpectrumWidget(Spectrum* module) {
 		setModule(module);
 		setPanel(createPanel(asset::plugin(pluginInstance, "res/Spectrum.svg")));
@@ -419,6 +461,20 @@ struct SpectrumWidget : ModuleWidget {
 		addOutput(createOutputCentered<PJ301MPort>(mm2px(Vec(jx[3], 111.0f)), module, Spectrum::AUXB_OUTPUT));
 	}
 };
+
+
+void SpectrumEncoder::nudge(int delta) {
+	Spectrum* m = dynamic_cast<Spectrum*>(module);
+	if (!m)
+		return;
+	if (SpectrumWidget* mw = getAncestorOfType<SpectrumWidget>())
+		mw->noteEdit(paramId);
+	m->turns[paramId] += delta;
+	// the knob's value only turns it on screen
+	ParamQuantity* pq = getParamQuantity();
+	if (pq)
+		pq->setValue(clamp(pq->getValue() + delta, -ENC_RANGE, ENC_RANGE));
+}
 
 
 Model* modelSpectrum = createModel<Spectrum, SpectrumWidget>("Spectrum");

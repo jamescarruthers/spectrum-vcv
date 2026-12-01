@@ -143,18 +143,18 @@ Core::Core() {
 }
 
 void Core::init() {
-	uint32_t s = rngState;
+	uint32_t s = play.rng;
 	*this = Core();
-	rngState = s;
+	play.rng = s;
 }
 
-int Core::random(int lo, int hi) {
+int Core::random(uint32_t& state, int lo, int hi) {
 	// xorshift32
-	uint32_t x = rngState;
+	uint32_t x = state;
 	x ^= x << 13;
 	x ^= x >> 17;
 	x ^= x << 5;
-	rngState = x;
+	state = x;
 	if (hi <= lo)
 		return lo;
 	return lo + (int)(x % (uint32_t)(hi - lo));
@@ -163,6 +163,13 @@ int Core::random(int lo, int hi) {
 // ---------------------------------------------------------------------------
 // Per-sample processing (io.cpp IOprocess + main loop)
 // ---------------------------------------------------------------------------
+
+// Gap forced before a gate that starts while the previous one is still high,
+// so every step retriggers.
+static const double RETRIGGER = 0.001;
+// A reset this soon after a clock counts as arriving with that clock.
+static const double RESET_WINDOW = 0.002;
+static const double FOREVER = 1e300;
 
 Outputs Core::process(double dt, const Inputs& inputs) {
 	in = inputs;
@@ -174,14 +181,21 @@ Outputs Core::process(double dt, const Inputs& inputs) {
 
 	if (in.clockConnected) {
 		if (in.clock) {
-			if (lastClock >= 0.0)
+			havePeriod = lastClock >= 0.0;
+			if (havePeriod) {
 				stepDur = std::min(std::max(now - lastClock, 0.001), 10.0);
+				if (openEnded)
+					closeOpenGate(stepDur);
+			}
 			lastClock = now;
 			stepStep();
 		}
 	}
 	else {
+		if (openEnded)
+			closeOpenGate(stepDur);
 		lastClock = -1.0;
+		havePeriod = false;
 		double internal = 60.0 / (set.realbpm * set.npb);
 		clockPhase += dt / internal;
 		if (clockPhase >= 1.0) {
@@ -195,6 +209,9 @@ Outputs Core::process(double dt, const Inputs& inputs) {
 
 	if (set.play)
 		pitchUpdate();
+	else
+		// stopped: follow the stage being edited, so it can be tuned by ear
+		out.pitch = stagePitchVoltage(edit.view ? edit.stage : play.stage);
 	gateUpdate();
 
 	return out;
@@ -202,11 +219,26 @@ Outputs Core::process(double dt, const Inputs& inputs) {
 
 void Core::doReset() {
 	armed = true;
-	jumpback = 0;
-	jumpbackstage = -1;
+	play.jumpback = 0;
+	play.jumpbackstage = -1;
 	setPlayMode();
 	// with the internal clock, play the first step straight away
 	clockPhase = 1.0;
+	// a clock that arrived just before the reset belongs to it: replay that
+	// step from the first stage
+	if (in.clockConnected && lastStepTime >= 0.0 && now - lastStepTime < RESET_WINDOW)
+		stepStep();
+}
+
+// The open gate from the first clock now gets its real length.
+void Core::closeOpenGate(double period) {
+	openEnded = false;
+	double end = gateStart + period * openDur * (openLen / 8.0);
+	if (auxAEnd == FOREVER)
+		auxAEnd = end;
+	if (auxBEnd == FOREVER)
+		auxBEnd = end;
+	gateEnd = std::max(end, gateStart);
 }
 
 // ---------------------------------------------------------------------------
@@ -216,6 +248,7 @@ void Core::doReset() {
 void Core::stepStep() {
 	if (!set.play)
 		return;
+	lastStepTime = now;
 
 	if (armed) {
 		armed = false;
@@ -223,12 +256,12 @@ void Core::stepStep() {
 			stepStage();
 		}
 		else {
-			curStage = (stageDir == 0) ? set.start : set.start + set.length;
+			play.stage = (play.dir == 0) ? set.start : set.start + set.length;
 			onStageChange();
 		}
 	}
 	else if (stepDir == 0) {
-		if (step + 1 > stage[curStage].steps)
+		if (step + 1 > stage[play.stage].steps)
 			stepStage();
 		else
 			step++;
@@ -244,101 +277,117 @@ void Core::stepStep() {
 }
 
 void Core::stepStage() {
+	if (advance(play))
+		onSeqChange();
+	onStageChange();
+}
+
+int Core::predictNext() const {
+	Play p = play;
+	advance(p);
+	return p.stage;
+}
+
+// Moves p to the next stage. Reads the settings, stages and inputs but changes
+// nothing else, so it can run on a copy to look ahead.
+bool Core::advance(Play& p) const {
 	const int first = set.start;
 	const int last = set.start + set.length;
+	bool wrapped = false;
 
 	// CV A addresses the stage directly (the firmware's "auxa" mode)
 	if (in.cvAConnected) {
 		int n = set.length + 1;
 		float v = std::min(std::max(in.cvA, 0.f), 10.f);
 		int s = std::min((int)(v / 10.f * n), n - 1);
-		curStage = first + s;
-		onStageChange();
-		return;
+		p.stage = first + s;
+		return false;
 	}
 
 	if (rand == 1) {
-		curStage = random(first, last + 1);
-		onStageChange();
-		return;
+		p.stage = random(p.rng, first, last + 1);
+		return false;
 	}
 
-	if (curStage < first)
-		curStage = first - 1;
-	if (curStage > last)
-		curStage = last + 1;
+	if (p.stage < first)
+		p.stage = first - 1;
+	if (p.stage > last)
+		p.stage = last + 1;
+
+	// a jump back to a stage that no longer plays can never finish
+	if (p.jumpback && (p.jumpbackstage < first || p.jumpbackstage > last)) {
+		p.jumpback = 0;
+		p.jumpbackstage = -1;
+	}
 
 	// brownian: two-thirds forward, one third backward (or the reverse)
 	if (rand == 2 || rand == 3) {
-		int r = random(0, 3);
-		stageDir = (r == 2) ? 1 : 0;
+		int r = random(p.rng, 0, 3);
+		p.dir = (r == 2) ? 1 : 0;
 		if (rand == 3)
-			stageDir = !stageDir;
+			p.dir = !p.dir;
 	}
 
-	if (stageDir == 0) {
-		if (curStage + 1 > last) {
+	if (p.dir == 0) {
+		if (p.stage + 1 > last) {
 			if (pingpong && set.length > 0) {
-				stageDir = 1;
-				curStage = last - 1;
+				p.dir = 1;
+				p.stage = last - 1;
 			}
 			else {
-				curStage = first;
+				p.stage = first;
 			}
-			onSeqChange();
+			wrapped = true;
 		}
 		else {
 			const int length = set.length + 1;
-			if (!jumpback) {
-				if (stage[curStage].jumpback) {
+			const int jump = stage[p.stage].jumpback;
+			if (!p.jumpback) {
+				if (jump) {
 					// enter jump-back mode
-					jumpback = 1;
-					loopbackcount = stage[curStage].loopback;
-					jumpbackstage = curStage;
-					curStage = wrap(curStage - stage[curStage].jumpback, length);
+					p.jumpback = 1;
+					p.loopbackcount = stage[p.stage].loopback;
+					p.jumpbackstage = p.stage;
+					p.stage = wrap(p.stage - jump, length);
 				}
 				else {
-					curStage++;
+					p.stage++;
+				}
+			}
+			else if (p.stage == p.jumpbackstage) {
+				p.loopbackcount--;
+				if (p.loopbackcount <= 0 || jump == 0) {
+					p.jumpback = 0;
+					p.jumpbackstage = -1;
+					p.stage++;
+				}
+				else {
+					p.stage = wrap(p.stage - jump, length);
 				}
 			}
 			else {
-				if (curStage == jumpbackstage) {
-					loopbackcount--;
-					if (loopbackcount <= 0) {
-						jumpback = 0;
-						jumpbackstage = -1;
-						curStage++;
-					}
-					else {
-						curStage = wrap(curStage - stage[curStage].jumpback, length);
-					}
-				}
-				else {
-					curStage++;
-				}
+				p.stage++;
 			}
 		}
-		curStage = clampi(curStage, 0, NUM_STAGES - 1);
-		onStageChange();
-		return;
-	}
-
-	// backwards
-	if (curStage - 1 < first) {
-		if (pingpong && set.length > 0) {
-			stageDir = 0;
-			curStage = first + 1;
-		}
-		else {
-			curStage = last;
-		}
-		onSeqChange();
 	}
 	else {
-		curStage--;
+		if (p.stage - 1 < first) {
+			if (pingpong && set.length > 0) {
+				p.dir = 0;
+				p.stage = first + 1;
+			}
+			else {
+				p.stage = last;
+			}
+			wrapped = true;
+		}
+		else {
+			p.stage--;
+		}
 	}
-	curStage = clampi(curStage, 0, NUM_STAGES - 1);
-	onStageChange();
+
+	p.stage = clampi(p.stage, 0, NUM_STAGES - 1);
+	return wrapped;
 }
 
 void Core::onSeqChange() {
@@ -350,16 +399,17 @@ void Core::onStageChange() {
 	if (single)
 		set.play = false;
 	if (stepFollowDir)
-		stepDir = stageDir;
+		stepDir = play.dir;
 
-	step = (stepDir == 0) ? 0 : stage[curStage].steps;
+	step = (stepDir == 0) ? 0 : stage[play.stage].steps;
+	gateFired = false;
 
 	stageStart = now;
-	stageEnd = stageStart + (stage[curStage].steps + 1) * stepDur;
+	stageEnd = stageStart + (stage[play.stage].steps + 1) * stepDur;
 }
 
 void Core::playStep() {
-	const Stage& s = stage[curStage];
+	const Stage& s = stage[play.stage];
 
 	switch (s.stepdiv) {
 		case 0:  // single first
@@ -421,7 +471,7 @@ static bool ratchetOnStep(const Stage& s, int step) {
 }
 
 void Core::playGate(int dur) {
-	Stage& s = stage[curStage];
+	Stage& s = stage[play.stage];
 
 	int gateLen = s.gateLen;
 	if (in.cvBConnected)
@@ -429,8 +479,10 @@ void Core::playGate(int dur) {
 	s.gateLenLast = gateLen;
 
 	const double span = stepDur * dur;
+	// with an external clock, the first gate's period is not known yet
+	const bool unknownPeriod = in.clockConnected && !havePeriod;
 
-	if (!ratchetOnStep(s, step)) {
+	if (!ratchetOnStep(s, step) || unknownPeriod) {
 		gateDur = span * (gateLen / 8.0);
 		gateStart = now + span * (s.gatePos / 8.0);
 		gateEnd = gateStart + gateDur;
@@ -449,17 +501,31 @@ void Core::playGate(int dur) {
 		ratchetsLeft = s.ratchet - 1;
 	}
 
+	// a gate starting while the last one is still high gets a short gap first
+	if (gateOnOff && gateStart < now + RETRIGGER)
+		gateStart = now + RETRIGGER;
+
+	openEnded = unknownPeriod && gateLen > 0;
+	if (openEnded) {
+		openDur = dur;
+		openLen = gateLen;
+		gateEnd = FOREVER;
+	}
+	gateEnd = std::max(gateEnd, gateStart);
+	gateFired = true;
+
 	switch (s.aux) {
 		case 1:
-			auxAStart = now;
+			auxAStart = now + (out.auxA > 0.f ? RETRIGGER : 0.0);
 			auxAEnd = gateEnd;
 			break;
 		case 2:
-			auxBStart = now;
+			auxBStart = now + (out.auxB > 0.f ? RETRIGGER : 0.0);
 			auxBEnd = gateEnd;
 			break;
 		case 3:
-			auxAStart = auxBStart = now;
+			auxAStart = now + (out.auxA > 0.f ? RETRIGGER : 0.0);
+			auxBStart = now + (out.auxB > 0.f ? RETRIGGER : 0.0);
 			auxAEnd = auxBEnd = gateEnd;
 			break;
 	}
@@ -470,18 +536,27 @@ void Core::playGate(int dur) {
 }
 
 void Core::pitchUpdate() {
-	const Stage& s = stage[curStage];
-	float base = stagePitchVoltage(curStage);
+	const Stage& s = stage[play.stage];
+	float base = stagePitchVoltage(play.stage);
 
 	if (s.slide == 0) {
 		out.pitch = base;
 		return;
 	}
 
-	float target = stagePitchVoltage((curStage + 1) % NUM_STAGES);
-	double a = (s.slideMode == 0) ? gateStart : stageStart;
-	double b = (s.slideMode == 0) ? gateEnd : stageEnd;
-	double f = (b > a) ? (now - a) / (b - a) : 1.0;
+	// glide towards the stage that will actually play next
+	float target = stagePitchVoltage(predictNext());
+	double f;
+	if (s.slideMode == 0) {
+		// over the gate; hold the stage's own pitch until its gate opens
+		if (!gateFired || openEnded)
+			f = 0.0;
+		else
+			f = (gateEnd > gateStart) ? (now - gateStart) / (gateEnd - gateStart) : 1.0;
+	}
+	else {
+		f = (stageEnd > stageStart) ? (now - stageStart) / (stageEnd - stageStart) : 1.0;
+	}
 	f = std::min(std::max(f, 0.0), 1.0);
 	out.pitch = base + (target - base) * (s.slide / 8.f) * (float)f;
 }
@@ -490,9 +565,11 @@ void Core::gateUpdate() {
 	if (now >= gateStart && now <= gateEnd && gateEnd > gateStart) {
 		gateOnOff = true;
 		if (set.play) {
-			float frac = (float)((now - gateStart) / (gateEnd - gateStart));
+			// an open-ended gate shapes its envelope over the estimated length
+			double len = openEnded ? gateDur : (gateEnd - gateStart);
+			float frac = (len > 0.0) ? (float)std::min((now - gateStart) / len, 1.0) : 1.f;
 			float v = 1.f;
-			switch (stage[curStage].gateStyle) {
+			switch (stage[play.stage].gateStyle) {
 				case 0: v = 1.f; break;                                          // square
 				case 1: v = 1.f - frac; break;                                   // saw
 				case 2: v = frac; break;                                         // inverted saw
@@ -540,8 +617,12 @@ int Core::quantise(int note, int scale, int root) const {
 	return (diffDown <= diffUp) ? note - diffDown : note + diffUp;
 }
 
+int Core::quantisedPitch(int s) const {
+	return clampi(quantise(stage[s].pitch, set.scale, set.key), 0, 119);
+}
+
 float Core::stagePitchVoltage(int s) const {
-	float val = quantise(stage[s].pitch, set.scale, set.key);
+	float val = quantisedPitch(s);
 	val += stage[s].uPitch / 4.f;
 	// pitch is a MIDI note number: 60 (C4) = 0V
 	return (val - 60.f) / 12.f;
@@ -641,7 +722,10 @@ void Core::decValue() {
 	Stage& s = stage[edit.stage];
 	switch (edit.mode) {
 		case MODE_PITCH: decPitch(); break;
-		case MODE_PULSES: s.steps = std::max(s.steps - 1, 0); break;
+		case MODE_PULSES:
+			s.steps = std::max(s.steps - 1, 0);
+			s.stepdiv = std::min(s.stepdiv, s.steps + 1);
+			break;
 		case MODE_PULSE_MODE: s.stepdiv = std::max(s.stepdiv - 1, -3); break;
 		case MODE_GATE_LEN:
 			s.gateLen = std::max(s.gateLen - 1, 1);
@@ -696,22 +780,26 @@ void Core::altValue(int dir) {
 
 void Core::incPitch() {
 	Stage& s = stage[edit.stage];
-	for (int i = 1; i < 12; i++) {
-		if (scales[set.scale][wrap(s.pitch + i - set.key, 12)]) {
-			s.pitch = (s.pitch + i) % 120;
-			break;
+	int p = quantisedPitch(edit.stage);
+	for (int i = 1; i < 12 && p + i < 120; i++) {
+		if (scales[set.scale][wrap(p + i - set.key, 12)]) {
+			s.pitch = p + i;
+			return;
 		}
 	}
+	s.pitch = p;
 }
 
 void Core::decPitch() {
 	Stage& s = stage[edit.stage];
-	for (int i = 1; i < 12; i++) {
-		if (scales[set.scale][wrap(s.pitch - i - set.key, 12)]) {
-			s.pitch = wrap(s.pitch - i, 120);
-			break;
+	int p = quantisedPitch(edit.stage);
+	for (int i = 1; i < 12 && p - i >= 0; i++) {
+		if (scales[set.scale][wrap(p - i - set.key, 12)]) {
+			s.pitch = p - i;
+			return;
 		}
 	}
+	s.pitch = p;
 }
 
 void Core::incBPM(int amount) {
@@ -719,6 +807,8 @@ void Core::incBPM(int amount) {
 }
 
 void Core::shift(int dir) {
+	play.jumpback = 0;
+	play.jumpbackstage = -1;
 	Stage temp[NUM_STAGES];
 	std::copy(stage, stage + NUM_STAGES, temp);
 	for (int i = 0; i < NUM_STAGES; i++)
@@ -727,14 +817,14 @@ void Core::shift(int dir) {
 
 void Core::setPlayMode() {
 	pingpong = 0;
-	stageDir = 0;
+	play.dir = 0;
 	loop = 1;
 	rand = 0;
 	stepDir = 0;
 	stepFollowDir = 0;
 	single = 0;
 	switch (set.masterPlayMode) {
-		case 1: stageDir = 1; break;   // backwards
+		case 1: play.dir = 1; break;   // backwards
 		case 2: pingpong = 1; break;   // pingpong
 		case 3: rand = 1; break;       // random
 		case 4: rand = 2; break;       // brownian forwards
@@ -822,7 +912,7 @@ void Core::drawMenu() {
 	CRGB mode = CRGB::hsv(0, 0, (uint8_t)fader);
 
 	if (gateOnOff)
-		setLed(curStage * 8, CRGB(CRGB::Grey));
+		setLed(play.stage * 8, CRGB(CRGB::Grey));
 
 	switch (edit.mode) {
 		case MODE_PITCH:
@@ -987,17 +1077,18 @@ void Core::drawPitch() {
 
 	for (int o = 0; o < 8; o++) {
 		CRGB note(CRGB::Purple);
-		if (o == curStage && gateOnOff)
+		if (o == play.stage && gateOnOff)
 			note.maximizeBrightness();
 
-		int octave = (stage[o].pitch / 12) - 1;
+		const int pitch = quantisedPitch(o);
+		int octave = (pitch / 12) - 1;
 		if (octave >= 0 && octave <= 7)
 			cell(o, 7 - octave, oct);
 
 		// one row per natural note, sharps light the two rows either side
 		static const int rowsA[12] = {7, 7, 6, 6, 5, 4, 4, 3, 3, 2, 2, 1};
 		static const int rowsB[12] = {-1, 6, -1, 5, -1, -1, 3, -1, 2, -1, 1, -1};
-		int n = stage[o].pitch % 12;
+		int n = pitch % 12;
 		cell(o, rowsA[n], note);
 		if (rowsB[n] >= 0)
 			cell(o, rowsB[n], note);
@@ -1020,14 +1111,14 @@ void Core::drawPulsesMode() {
 			for (int i = 0; i < s.steps + 1; i++) {
 				CRGB pri(CRGB::DarkRed), sec(CRGB::Teal);
 				if (i < s.stepdiv * groups) {
-					if (curStage == o && i / s.stepdiv == step / s.stepdiv && gateOnOff) {
+					if (play.stage == o && i / s.stepdiv == step / s.stepdiv && gateOnOff) {
 						pri.maximizeBrightness();
 						sec.maximizeBrightness();
 					}
 					put(i, ((i / s.stepdiv) % 2) ? sec : pri);
 				}
 				else {
-					if (curStage == o && i == step && gateOnOff) {
+					if (play.stage == o && i == step && gateOnOff) {
 						pri.maximizeBrightness();
 						sec.maximizeBrightness();
 					}
@@ -1064,7 +1155,7 @@ void Core::drawGateLen() {
 
 	for (int o = 0; o < 8; o++) {
 		CRGB main(CRGB::DarkGreen);
-		if (o == curStage && gateOnOff)
+		if (o == play.stage && gateOnOff)
 			main.maximizeBrightness();
 
 		int base = 7 - stage[o].gatePos;
@@ -1082,7 +1173,7 @@ void Core::drawGateLen() {
 void Core::drawSlide() {
 	for (int o = 0; o < 8; o++) {
 		CRGB main(stage[o].slideMode ? CRGB::Orange : CRGB::Gold);
-		if (o == curStage && gateOnOff)
+		if (o == play.stage && gateOnOff)
 			main = CRGB(CRGB::Yellow);
 		drawBar(o, stage[o].slide, main);
 	}
@@ -1091,7 +1182,7 @@ void Core::drawSlide() {
 void Core::drawRatchet() {
 	for (int o = 0; o < 8; o++) {
 		CRGB main(CRGB::DarkRed);
-		if (o == curStage && gateOnOff)
+		if (o == play.stage && gateOnOff)
 			main.maximizeBrightness();
 		drawBar(o, stage[o].ratchet, main);
 	}
@@ -1100,7 +1191,7 @@ void Core::drawRatchet() {
 void Core::drawRatchetMode() {
 	for (int o = 0; o < 8; o++) {
 		CRGB main(CRGB::DarkRed);
-		if (o == curStage && gateOnOff)
+		if (o == play.stage && gateOnOff)
 			main.maximizeBrightness();
 
 		// light the steps that will ratchet, top to bottom
@@ -1117,7 +1208,7 @@ void Core::drawuPitch() {
 		CRGB main(CRGB::Purple);
 		CRGB sec(CRGB::Purple);
 		sec.fadeLightBy(220);
-		if (o == curStage && gateOnOff) {
+		if (o == play.stage && gateOnOff) {
 			main.maximizeBrightness();
 			sec = CRGB(CRGB::Purple);
 			sec.fadeLightBy(100);
@@ -1138,7 +1229,7 @@ void Core::drawuPitch() {
 void Core::drawJumpBack() {
 	for (int o = 0; o < 8; o++) {
 		CRGB main(CRGB::Red);
-		if (o == curStage && gateOnOff)
+		if (o == play.stage && gateOnOff)
 			main.maximizeBrightness();
 		drawBar(o, stage[o].jumpback, main);
 	}
@@ -1147,7 +1238,7 @@ void Core::drawJumpBack() {
 void Core::drawLoopBack() {
 	for (int o = 0; o < 8; o++) {
 		CRGB main(CRGB::Red);
-		if (o == curStage && gateOnOff)
+		if (o == play.stage && gateOnOff)
 			main.maximizeBrightness();
 		drawBar(o, stage[o].loopback, main);
 	}
@@ -1156,7 +1247,7 @@ void Core::drawLoopBack() {
 void Core::drawEnvelope() {
 	for (int o = 0; o < 8; o++) {
 		CRGB main(CRGB::Green);
-		if (o == curStage && gateOnOff)
+		if (o == play.stage && gateOnOff)
 			main.maximizeBrightness();
 
 		CRGB temp = main;
@@ -1219,7 +1310,7 @@ void Core::drawEnvelope() {
 void Core::drawAuxOut() {
 	for (int o = 0; o < 8; o++) {
 		CRGB main(CRGB::DarkBlue);
-		if (o == curStage && gateOnOff)
+		if (o == play.stage && gateOnOff)
 			main.maximizeBrightness();
 
 		switch (stage[o].aux) {
@@ -1257,7 +1348,7 @@ void Core::drawKey() {
 
 void Core::drawBPM() {
 	if (gateOnOff)
-		setLed(curStage * 8, CRGB(CRGB::Grey));
+		setLed(play.stage * 8, CRGB(CRGB::Grey));
 
 	if (in.clockConnected) {
 		drawBitmap(iconCLK, 0, 0, CRGB(CRGB::Grey));
@@ -1302,7 +1393,7 @@ void Core::drawEditCursor() {
 
 void Core::drawPlayMode() {
 	if (gateOnOff)
-		setLed(curStage * 8, CRGB(CRGB::Grey));
+		setLed(play.stage * 8, CRGB(CRGB::Grey));
 	drawBitmap(playModes[set.masterPlayMode], 0, 0, CRGB(CRGB::White));
 }
 
