@@ -8,6 +8,23 @@ The original firmware is kept in `firmware/` for reference. The port lives in
 `src/SpectrumCore.cpp`, which has no Rack dependencies; `src/Spectrum.cpp`
 wraps it as a Rack module.
 
+## Download
+
+Builds for Windows, Mac and Linux are on the
+[releases page](https://github.com/jamescarruthers/spectrum-vcv/releases).
+Download the `.vcvplugin` file for your computer, put it in the Rack 2
+plugins folder, and restart Rack:
+
+| Computer | File | Folder |
+| --- | --- | --- |
+| Windows | `win-x64` | `%LOCALAPPDATA%\Rack2\plugins-win-x64` |
+| Mac, Apple Silicon | `mac-arm64` | `~/Library/Application Support/Rack2/plugins-mac-arm64` |
+| Mac, Intel | `mac-x64` | `~/Library/Application Support/Rack2/plugins-mac-x64` |
+| Linux | `lin-x64` | `~/.local/share/Rack2/plugins-lin-x64` |
+
+GitHub Actions builds every push (`.github/workflows/build.yml`). Pushing a
+tag that starts with `v` publishes a release.
+
 ## Panel
 
 | Control | Turn | Click |
