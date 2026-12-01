@@ -46,9 +46,8 @@ jobs:
           msystem: MINGW64
           update: true
           install: >-
-            make zip unzip zstd
+            make zip unzip zstd jq curl
             mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-jq
       - name: Get Rack SDK
         run: |
           curl -sSL -o sdk.zip "https://vcvrack.com/downloads/Rack-SDK-${RACK_SDK_VERSION}-win-x64.zip"
