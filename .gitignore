@@ -4,3 +4,5 @@ plugin.so
 plugin.dylib
 plugin.dll
 *.vcvplugin
+/scenes
+/scenes.json
