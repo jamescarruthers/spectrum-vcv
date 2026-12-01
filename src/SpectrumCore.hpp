@@ -108,7 +108,7 @@ public:
 	Core();
 
 	void init();
-	void seed(uint32_t s) { rngState = s ? s : 1; }
+	void seed(uint32_t s) { play.rng = s ? s : 1; }
 
 	// Called once per sample.
 	Outputs process(double dt, const Inputs& in);
@@ -147,7 +147,10 @@ public:
 	static const int NUM_SCALES = 30;
 
 	float stagePitchVoltage(int s) const;
+	int quantisedPitch(int s) const;
 	void setPlayMode();
+	// Stage that will play after the current one, without changing anything.
+	int predictNext() const;
 
 private:
 	// play state (from the firmware's `set` struct)
@@ -159,24 +162,37 @@ private:
 	int stepFollowDir = 0;
 	int single = 0;
 
+	// Where the sequence is. Grouped so the next stage can be predicted on a copy.
+	struct Play {
+		int stage = 0;
+		int dir = 0;               // 0 forwards, 1 backwards
+		int jumpback = 0;          // in jump-back mode
+		int loopbackcount = 0;
+		int jumpbackstage = -1;
+		uint32_t rng = 0x12345678;
+	} play;
+
 	int step = 0;
-	int curStage = 0;
-	int jumpback = 0;
-	int loopbackcount = 0;
-	int jumpbackstage = -1;
 	bool gateOnOff = false;
+	bool gateFired = false;     // this stage has opened a gate
 	bool armed = true;          // next clock plays the first step without advancing
 
 	double now = 0.0;
 	double stepDur = 0.125;     // seconds per step
 	double lastClock = -1.0;
+	bool havePeriod = false;    // an external clock period has been measured
+	double lastStepTime = -1.0;
 	double clockPhase = 1.0;
 	double gateStart = -1, gateEnd = -1, gateDur = 0, gateHead = 0, gateTail = 0;
 	double stageStart = 0, stageEnd = 0;
 	double auxAStart = -1, auxAEnd = -1, auxBStart = -1, auxBEnd = -1;
 	int ratchetsLeft = 0;
-	float slideFrom = 0.f;
-	float slideScaled = 0.f;
+
+	// The first gate after a clock is patched has no known period, so it stays
+	// open until the second clock gives the period.
+	bool openEnded = false;
+	int openDur = 1;
+	int openLen = 8;
 
 	Inputs in;
 	Outputs out;
@@ -186,12 +202,13 @@ private:
 	double animTime = 0.0;
 	unsigned long animFrame = 0;
 
-	uint32_t rngState = 0x12345678;
-	int random(int lo, int hi);  // [lo, hi)
+	static int random(uint32_t& state, int lo, int hi);  // [lo, hi)
 
 	// sequencing (seq.cpp)
 	void stepStep();
 	void stepStage();
+	bool advance(Play& p) const;  // returns true when the sequence wrapped
+	void closeOpenGate(double period);
 	void onSeqChange();
 	void onStageChange();
 	void playStep();

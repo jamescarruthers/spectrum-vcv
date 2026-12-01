@@ -18,17 +18,26 @@ permissions:
 
 jobs:
   linux:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
+    # Build against glibc 2.28 so the plugin loads on older distributions
+    # (Ubuntu 18.10 and Debian 10 onwards).
+    container: quay.io/pypa/manylinux_2_28_x86_64
     steps:
       - uses: actions/checkout@v4
       - name: Install tools
-        run: sudo apt-get update && sudo apt-get install -y zstd jq
+        run: |
+          dnf install -y epel-release
+          dnf install -y jq zstd unzip
       - name: Get Rack SDK
         run: |
           curl -sSL -o sdk.zip "https://vcvrack.com/downloads/Rack-SDK-${RACK_SDK_VERSION}-lin-x64.zip"
-          unzip -q sdk.zip -d "$RUNNER_TEMP"
+          unzip -q sdk.zip -d sdk
       - name: Build
-        run: make -j4 dist RACK_DIR="$RUNNER_TEMP/Rack-SDK"
+        run: make -j4 dist RACK_DIR="$PWD/sdk/Rack-SDK"
+      - name: Check glibc requirement
+        run: |
+          objdump -T dist/*/plugin.so | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
+          ! objdump -T dist/*/plugin.so | grep -E 'GLIBC_2\.(29|3[0-9])'
       - uses: actions/upload-artifact@v4
         with:
           name: lin-x64

@@ -33,16 +33,20 @@ tag that starts with `v` publishes a release.
 | ALT | Editor: change the second value of the mode (see below). | Play or stop. |
 | VALUE | Editor: change the value for the selected stage. | Reset to the first stage. |
 
-Drag a knob up or down to turn it, or use the scroll wheel. Hold Ctrl while
-dragging for finer movement. Click without dragging to press it.
+Drag a knob up or down to turn it. Hold Ctrl while dragging for finer
+movement. Click without dragging to press it. The scroll wheel turns the knobs
+only when "Scroll wheel knob control" is on in Rack's View menu.
+
+Edits made with ALT and VALUE can be undone with Rack's undo. The encoders
+cannot be MIDI-mapped.
 
 | Jack | Function |
 | --- | --- |
-| CLK | Clock in. When patched, each rising edge is one step. When not patched, the internal clock runs at the BPM setting (four steps per beat). |
-| RST | Reset in. The next clock plays the first stage. |
+| CLK | Clock in. When patched, each rising edge is one step. When not patched, the internal clock runs at the BPM setting (four steps per beat). The module learns the clock's rate from the time between pulses, so the first gate after you patch a clock stays open until the second pulse. |
+| RST | Reset in. The next clock plays the first stage. A reset up to 2 ms after a clock counts as arriving with it. |
 | CV A | Stage select, 0 to 10V across the active stages. Overrides the play mode while patched. |
 | CV B | Gate length offset, ±5V = ±8 eighths. |
-| PITCH | 1V/octave. MIDI note 60 (C4) = 0V. |
+| PITCH | 1V/octave. MIDI note 60 (C4) = 0V. While stopped, it follows the stage selected in the editor, so you can tune by ear. |
 | GATE | Gate or envelope, 0 to 10V. |
 | AUX A, AUX B | Gates, 0 or 10V, for stages assigned to them. |
 
@@ -102,6 +106,18 @@ The port keeps the firmware's behaviour and display, with these changes:
 - Hold mode plays one gate across the stage instead of restarting it on every
   step.
 - Slides stop at the target pitch instead of overshooting.
+- A slide heads for the stage that will actually play next, whatever the play
+  mode and length. The firmware always slid towards the next stage by number.
+- A slide over the gate holds the stage's own pitch until its gate opens.
+- Every gate retriggers. At gate length 8 the firmware joined steps into one
+  long gate; now there is a 1 ms gap before each new gate, and the same for
+  the aux outputs.
+- The pitch display shows the note that plays after the scale and key are
+  applied, and turning the pitch starts from that note.
+- Pitch stops at C-1 and B8 instead of wrapping round.
+- Cutting the number of steps also cuts a pulse group that no longer fits.
+- Shortening the sequence or rotating the stages during a jump-back cancels
+  the jump, which otherwise blocked jump-backs until a reset.
 - The gate length view shows the gate position.
 - The 30th scale (Enigmatic) can be selected.
 
