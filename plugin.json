@@ -1,0 +1,27 @@
+{
+  "slug": "Spectrum",
+  "name": "Spectrum",
+  "version": "2.0.0",
+  "license": "proprietary",
+  "brand": "Spectrum",
+  "author": "James Carruthers",
+  "authorEmail": "",
+  "authorUrl": "",
+  "pluginUrl": "https://github.com/jamescarruthers/spectrum-vcv",
+  "manualUrl": "https://github.com/jamescarruthers/spectrum-vcv#readme",
+  "sourceUrl": "https://github.com/jamescarruthers/spectrum-vcv",
+  "donateUrl": "",
+  "changelogUrl": "",
+  "modules": [
+    {
+      "slug": "Spectrum",
+      "name": "Spectrum",
+      "description": "Eight-stage sequencer with an 8x8 RGB matrix, ported from the Spectrum hardware",
+      "tags": [
+        "Sequencer",
+        "Quantizer",
+        "Envelope generator"
+      ]
+    }
+  ]
+}

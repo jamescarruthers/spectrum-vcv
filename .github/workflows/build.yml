@@ -1,0 +1,109 @@
+name: Build
+
+# Builds the plugin for every platform Rack 2 supports.
+# Every push uploads the builds as workflow artifacts.
+# Pushing a tag that starts with "v" also publishes them as a GitHub release.
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  RACK_SDK_VERSION: 2.6.4
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y zstd jq
+      - name: Get Rack SDK
+        run: |
+          curl -sSL -o sdk.zip "https://vcvrack.com/downloads/Rack-SDK-${RACK_SDK_VERSION}-lin-x64.zip"
+          unzip -q sdk.zip -d "$RUNNER_TEMP"
+      - name: Build
+        run: make -j4 dist RACK_DIR="$RUNNER_TEMP/Rack-SDK"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lin-x64
+          path: dist/*.vcvplugin
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            make zip unzip zstd jq curl
+            mingw-w64-x86_64-gcc
+      - name: Get Rack SDK
+        run: |
+          curl -sSL -o sdk.zip "https://vcvrack.com/downloads/Rack-SDK-${RACK_SDK_VERSION}-win-x64.zip"
+          unzip -q sdk.zip -d sdk
+      - name: Build
+        run: make -j4 dist RACK_DIR="$(pwd)/sdk/Rack-SDK"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win-x64
+          path: dist/*.vcvplugin
+
+  mac:
+    runs-on: macos-latest
+    strategy:
+      matrix:
+        include:
+          - arch: arm64
+            cross: ""
+          - arch: x64
+            cross: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: brew install zstd jq || true
+      - name: Get Rack SDK
+        run: |
+          curl -sSL -o sdk.zip "https://vcvrack.com/downloads/Rack-SDK-${RACK_SDK_VERSION}-mac-${{ matrix.arch }}.zip"
+          unzip -q sdk.zip -d "$RUNNER_TEMP"
+      - name: Build
+        run: |
+          if [ -n "${{ matrix.cross }}" ]; then export CROSS_COMPILE=${{ matrix.cross }}; fi
+          make -j4 dist RACK_DIR="$RUNNER_TEMP/Rack-SDK"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-${{ matrix.arch }}
+          path: dist/*.vcvplugin
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows, mac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*.vcvplugin
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          body: |
+            Download the file for your computer, put it in the Rack 2 plugins folder below, and restart Rack. Rack unpacks it at start-up.
+
+            - Windows: `win-x64`, into `%LOCALAPPDATA%\Rack2\plugins-win-x64`
+            - Mac with Apple Silicon (M1 and later): `mac-arm64`, into `~/Library/Application Support/Rack2/plugins-mac-arm64`
+            - Mac with Intel: `mac-x64`, into `~/Library/Application Support/Rack2/plugins-mac-x64`
+            - Linux: `lin-x64`, into `~/.local/share/Rack2/plugins-lin-x64`
