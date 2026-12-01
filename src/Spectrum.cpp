@@ -403,15 +403,15 @@ struct SpectrumWidget : ModuleWidget {
 		matrix->pitch = mm2px(5.4f);
 		addChild(matrix);
 
-		addParam(createParamCentered<SpectrumEncoder>(mm2px(Vec(12.0f, 69.5f)), module, Spectrum::MODE_PARAM));
-		addParam(createParamCentered<SpectrumEncoder>(mm2px(Vec(30.48f, 69.5f)), module, Spectrum::ALT_PARAM));
-		addParam(createParamCentered<SpectrumEncoder>(mm2px(Vec(48.96f, 69.5f)), module, Spectrum::VALUE_PARAM));
+		addParam(createParamCentered<SpectrumEncoder>(mm2px(Vec(12.0f, 73.0f)), module, Spectrum::MODE_PARAM));
+		addParam(createParamCentered<SpectrumEncoder>(mm2px(Vec(30.48f, 73.0f)), module, Spectrum::ALT_PARAM));
+		addParam(createParamCentered<SpectrumEncoder>(mm2px(Vec(48.96f, 73.0f)), module, Spectrum::VALUE_PARAM));
 
 		const float jx[4] = {9.0f, 23.32f, 37.64f, 51.96f};
-		addInput(createInputCentered<PJ301MPort>(mm2px(Vec(jx[0], 90.0f)), module, Spectrum::CLOCK_INPUT));
-		addInput(createInputCentered<PJ301MPort>(mm2px(Vec(jx[1], 90.0f)), module, Spectrum::RESET_INPUT));
-		addInput(createInputCentered<PJ301MPort>(mm2px(Vec(jx[2], 90.0f)), module, Spectrum::CVA_INPUT));
-		addInput(createInputCentered<PJ301MPort>(mm2px(Vec(jx[3], 90.0f)), module, Spectrum::CVB_INPUT));
+		addInput(createInputCentered<PJ301MPort>(mm2px(Vec(jx[0], 89.6f)), module, Spectrum::CLOCK_INPUT));
+		addInput(createInputCentered<PJ301MPort>(mm2px(Vec(jx[1], 89.6f)), module, Spectrum::RESET_INPUT));
+		addInput(createInputCentered<PJ301MPort>(mm2px(Vec(jx[2], 89.6f)), module, Spectrum::CVA_INPUT));
+		addInput(createInputCentered<PJ301MPort>(mm2px(Vec(jx[3], 89.6f)), module, Spectrum::CVB_INPUT));
 
 		addOutput(createOutputCentered<PJ301MPort>(mm2px(Vec(jx[0], 111.0f)), module, Spectrum::PITCH_OUTPUT));
 		addOutput(createOutputCentered<PJ301MPort>(mm2px(Vec(jx[1], 111.0f)), module, Spectrum::GATE_OUTPUT));

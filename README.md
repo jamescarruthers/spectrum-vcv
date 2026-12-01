@@ -31,8 +31,10 @@ dragging for finer movement. Click without dragging to press it.
 
 ## Modes
 
-In the menu, the matrix shows an icon for the mode and a pulsing dot that
-marks its place around the edge. The top row flashes the playing stage. In the
+The panel has an icon for each mode printed around the matrix: modes 0 to 6
+down the left side, 7 to 13 along the bottom, and 14 to 19 up the right side.
+In the menu, the LED beside the current mode's icon pulses and the matrix
+shows the icon large. The top row flashes the playing stage. In the
 editor, each column is a stage, left to right, and the selected stage is lit
 white.
 

@@ -29,6 +29,66 @@ def load_font():
 FONT = load_font()
 
 
+def load_icons():
+    text = open(GLYPHS).read()
+    icons = {}
+    for name, body in re.findall(r"static const uint8_t (\w+)\[8\] = \{(.*?)\};", text, re.S):
+        bits = re.findall(r"0b([01]{8})", body)
+        if len(bits) == 8:
+            icons[name] = [int(b, 2) for b in bits]
+    return icons
+
+
+ICONS = load_icons()
+
+# Matrix geometry, shared with SpectrumWidget in src/Spectrum.cpp
+GRID_X, GRID_Y, CELL = 8.88, 13.6, 5.4
+
+# Menu labels: (mode icons overlaid, LED column, LED row). The positions are the
+# LEDs that drawMenu() lights for each mode in the firmware.
+MENU = [
+    (["iconPitch"], 0, 1),
+    (["iconPulses"], 0, 2),
+    (["iconPulses", "iconPulsesMode"], 0, 3),
+    (["iconGateLen"], 0, 4),
+    (["iconSlide"], 0, 5),
+    (["iconRatchet"], 0, 6),
+    (["iconPulsesMode", "iconRatchet"], 0, 7),
+    (["iconuPitch"], 1, 7),
+    (["iconJumpBack"], 2, 7),
+    (["iconJumpLoop"], 3, 7),
+    (["iconEnvelope"], 4, 7),
+    (["iconGate"], 5, 7),
+    # mode 12 (column 6) has no function
+    (["iconScale"], 7, 7),
+    (["iconKey"], 7, 6),
+    (["iconClock"], 7, 5),
+    (["iconRotate"], 7, 4),
+    (["iconGateLen"], 7, 3),
+    (["iconPlayMode"], 7, 2),
+    (["iconPlay"], 7, 1),
+]
+
+
+def icon_path(names, cx, cy, px):
+    """Overlay the named 8x8 icons, centre their lit pixels on (cx, cy)."""
+    rows = [0] * 8
+    for n in names:
+        for r, bits in enumerate(ICONS[n]):
+            rows[r] |= bits
+    lit = [(r, c) for r in range(8) for c in range(8) if (rows[r] >> (7 - c)) & 1]
+    r0 = min(r for r, _ in lit)
+    r1 = max(r for r, _ in lit)
+    c0 = min(c for _, c in lit)
+    c1 = max(c for _, c in lit)
+    left = cx - (c1 - c0 + 1) * px / 2
+    top = cy - (r1 - r0 + 1) * px / 2
+    return "".join(
+        f"M{left + (c - c0) * px:.3f} {top + (r - r0) * px:.3f}h{px:.3f}v{px:.3f}h{-px:.3f}z"
+        for r, c in lit
+    )
+
+
 def glyph_cols(ch):
     """Return the leftmost and rightmost used column of a glyph."""
     rows = FONT[ord(ch) - 32]
@@ -88,19 +148,34 @@ def main():
         x = W / 2 - stripe_w / 2 + i * stripe_w / 4
         els.append(f'<rect x="{x:.3f}" y="8.6" width="{stripe_w / 4:.3f}" height="0.8" fill="{col}"/>')
 
-    # matrix bezel (cells are drawn by the module): 8 x 5.4mm from (8.88, 13.6)
-    mx, my, size = 8.88, 13.6, 43.2
-    els.append(f'<rect x="{mx - 1.6:.3f}" y="{my - 1.6:.3f}" width="{size + 3.2:.3f}" height="{size + 3.2:.3f}" rx="1.2" fill="#050506" stroke="#2c2c32" stroke-width="0.3"/>')
+    # matrix bezel (cells are drawn by the module)
+    size = 8 * CELL
+    pad = 0.8
+    els.append(f'<rect x="{GRID_X - pad:.3f}" y="{GRID_Y - pad:.3f}" width="{size + 2 * pad:.3f}" height="{size + 2 * pad:.3f}" rx="0.8" fill="#050506" stroke="#2c2c32" stroke-width="0.3"/>')
+
+    # menu icons around the matrix, each in line with its indicator LED
+    fg = "#d8d8dc"
+    icon_px = 0.48
+    off = pad + 0.6 + 4 * icon_px  # bezel edge to icon centre
+    d = []
+    for names, col, row in MENU:
+        if col == 0:
+            cx, cy = GRID_X - off, GRID_Y + (row + 0.5) * CELL
+        elif col == 7 and row < 7:
+            cx, cy = GRID_X + size + off, GRID_Y + (row + 0.5) * CELL
+        else:
+            cx, cy = GRID_X + (col + 0.5) * CELL, GRID_Y + size + off
+        d.append(icon_path(names, cx, cy, icon_px))
+    els.append(f'<path fill="{fg}" d="{"".join(d)}"/>')
 
     # encoders
-    fg = "#d8d8dc"
     for x, s in [(12.0, "MODE"), (30.48, "ALT"), (48.96, "VALUE")]:
-        els.append(label(s, x, 60.6, 0.32, fg))
+        els.append(label(s, x, 64.6, 0.32, fg))
 
     # inputs
     jx = [9.0, 23.32, 37.64, 51.96]
     for x, s in zip(jx, ["CLK", "RST", "CV A", "CV B"]):
-        els.append(label(s, x, 82.2, 0.32, fg))
+        els.append(label(s, x, 81.8, 0.32, fg))
 
     # outputs on an inverted plate
     els.append(f'<rect x="1.6" y="99.6" width="{W - 3.2:.3f}" height="18.6" rx="1.2" fill="#d8d8dc"/>')
