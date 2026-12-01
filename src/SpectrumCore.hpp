@@ -151,6 +151,8 @@ public:
 	void setPlayMode();
 	// Stage that will play after the current one, without changing anything.
 	int predictNext() const;
+	int currentStage() const { return play.stage; }
+	bool gateIsOpen() const { return gateOnOff; }
 
 private:
 	// play state (from the firmware's `set` struct)
