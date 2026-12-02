@@ -43,7 +43,7 @@ GRID_X, GRID_Y, CELL = 8.88, 13.6, 5.4
 KNOB_Y = 73.0
 KNOB_X = [12.0, 30.48, 48.96]
 JACK_X = [9.0, 23.32, 37.64, 51.96]
-IN_Y, OUT_Y = 90.6, 111.0
+IN_Y, OUT_Y = 93.6, 111.0
 
 
 def f(v):
@@ -286,7 +286,7 @@ def panel():
 
     # inputs
     for x, s in zip(JACK_X, ["CLK", "RST", "CV A", "CV B"]):
-        els.append(label(s, x, 84.0))
+        els.append(label(s, x, 87.0))
 
     # outputs: labels above, hatching behind the jacks
     for x, s in zip(JACK_X, ["PITCH", "GATE", "AUX A", "AUX B"]):

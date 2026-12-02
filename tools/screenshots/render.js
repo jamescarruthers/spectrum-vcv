@@ -21,7 +21,7 @@ const comp = (name) => dataUri(path.join(componentDir, name));
 const W = 60.96, H = 128.5;
 const GRID = { x: 8.88, y: 13.6, cell: 5.4 };
 const KNOBS = [12.0, 30.48, 48.96].map((x) => [x, 73.0]);
-const JACKS = [9.0, 23.32, 37.64, 51.96].flatMap((x) => [[x, 90.6], [x, 111.0]]);
+const JACKS = [9.0, 23.32, 37.64, 51.96].flatMap((x) => [[x, 93.6], [x, 111.0]]);
 const PX = 25.4 / 75;  // Rack SVG pixels to mm
 const KNOB = 9.6, JACK = 23.7 * PX, SCREW = 15 * PX;
 const SCREWS = [[SCREW, 0], [W - 2 * SCREW, 0], [SCREW, H - SCREW], [W - 2 * SCREW, H - SCREW]];
