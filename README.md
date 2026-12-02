@@ -1,4 +1,4 @@
-# Spectrum for VCV Rack
+# Nobots Spectrum for VCV Rack
 
 <img src="docs/images/hero.png" alt="The Spectrum module: an 8x8 LED matrix with icons around it, three encoders and eight jacks" width="260" align="right">
 
