@@ -1,5 +1,5 @@
-// Renders the README images from res/Spectrum.svg, VCV Rack's component
-// graphics and the LED frames printed by scenes.cpp. See README.md here.
+// Renders the README images from res/Spectrum.svg and res/Encoder*.svg, VCV
+// Rack's jack and screw graphics and the LED frames printed by scenes.cpp. See README.md here.
 //
 // Usage: node render.js <scenes.json> <Rack component library dir> <output dir>
 const fs = require('fs');
@@ -21,9 +21,9 @@ const comp = (name) => dataUri(path.join(componentDir, name));
 const W = 60.96, H = 128.5;
 const GRID = { x: 8.88, y: 13.6, cell: 5.4 };
 const KNOBS = [12.0, 30.48, 48.96].map((x) => [x, 73.0]);
-const JACKS = [9.0, 23.32, 37.64, 51.96].flatMap((x) => [[x, 89.6], [x, 111.0]]);
+const JACKS = [9.0, 23.32, 37.64, 51.96].flatMap((x) => [[x, 93.6], [x, 111.0]]);
 const PX = 25.4 / 75;  // Rack SVG pixels to mm
-const KNOB = 28.35 * PX, JACK = 23.7 * PX, SCREW = 15 * PX;
+const KNOB = 9.6, JACK = 23.7 * PX, SCREW = 15 * PX;
 const SCREWS = [[SCREW, 0], [W - 2 * SCREW, 0], [SCREW, H - SCREW], [W - 2 * SCREW, H - SCREW]];
 const K = 6;  // CSS pixels per mm
 
@@ -56,8 +56,8 @@ function page(frame) {
 	let html = `<img src="${dataUri(path.join(ROOT, 'res', 'Spectrum.svg'))}" style="position:absolute;left:0;top:0;width:${W * K}px;height:${H * K}px">`;
 	html += ledHtml(frame);
 	KNOBS.forEach(([x, y], i) => {
-		html += place(comp('RoundBlackKnob_bg.svg'), x, y, KNOB);
-		html += place(comp('RoundBlackKnob.svg'), x, y, KNOB, `transform:rotate(${[-40, 15, 70][i]}deg)`);
+		html += place(dataUri(path.join(ROOT, 'res', 'Encoder_bg.svg')), x, y, KNOB);
+		html += place(dataUri(path.join(ROOT, 'res', 'Encoder.svg')), x, y, KNOB, `transform:rotate(${[-40, 15, 70][i]}deg)`);
 	});
 	JACKS.forEach(([x, y]) => { html += place(comp('PJ301M.svg'), x, y, JACK); });
 	SCREWS.forEach(([x, y]) => { html += place(comp('ScrewBlack.svg'), x + SCREW / 2, y + SCREW / 2, SCREW); });
